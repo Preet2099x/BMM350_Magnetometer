@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include <Wire.h>
+#include <math.h>
 
 #define BMM350_ADDR 0x14
 
@@ -77,9 +78,15 @@ void loop()
 
             // ---- Conversion to microtesla ----
             const float SENSITIVITY = 300.0f;   // LSB per µT (typical)
+
             float x_uT = x / SENSITIVITY;
             float y_uT = y / SENSITIVITY;
             float z_uT = z / SENSITIVITY;
+
+            // ---- Total magnetic field magnitude ----
+            float B_total = sqrt(x_uT * x_uT +
+                                y_uT * y_uT +
+                                z_uT * z_uT);
 
             Serial.print("RAW -> ");
             Serial.print("X: "); Serial.print(x);
@@ -90,6 +97,10 @@ void loop()
             Serial.print("X: "); Serial.print(x_uT, 2);
             Serial.print("  Y: "); Serial.print(y_uT, 2);
             Serial.print("  Z: "); Serial.println(z_uT, 2);
+
+            Serial.print("  |B|: ");
+            Serial.print(B_total, 2);
+            Serial.println(" uT");
 
             Serial.println();
         }
