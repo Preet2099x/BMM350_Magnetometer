@@ -34,72 +34,105 @@ bool writeReg(uint8_t reg, uint8_t value)
     return (Wire.endTransmission() == 0);
 }
 
+/* ---- Timing control ---- */
+unsigned long setupStartTime = 0;
+unsigned long lastReadTime = 0;
+
+const unsigned long SETUP_WAIT_TIME = 3000;
+const unsigned long READ_INTERVAL = 500;
+
+bool setupPhaseDone = false;
+
 void setup()
 {
     Serial.begin(115200);
     Wire.begin();
-    delay(3000);
 
-    Serial.println("---- BMM350 LOW LEVEL TEST ----");
-
-    uint8_t chip;
-    if (readReg(0x00, &chip, 1))
-    {
-        Serial.print("CHIP_ID: 0x");
-        Serial.println(chip, HEX);
-    }
-    else
-    {
-        Serial.println("CHIP_ID read failed");
-        while (1);
-    }
-
-    Serial.println("Sending soft reset...");
-    writeReg(0x7E, 0xB6);
-    delay(50);
-
-    uint8_t status;
-    if (readReg(0x07, &status, 1))
-    {
-        Serial.print("PMU_STATUS_0: 0x");
-        Serial.println(status, HEX);
-    }
-
-    Serial.println("Setting normal mode...");
-    writeReg(0x06, 0x01); // PMU_CMD_NM
-    delay(50);
-
-    if (readReg(0x07, &status, 1))
-    {
-        Serial.print("PMU_STATUS_0 after NM: 0x");
-        Serial.println(status, HEX);
-    }
-
-    Serial.println("Test ready.");
+    setupStartTime = millis();
 }
 
 void loop()
 {
-    uint8_t raw[9];
+    unsigned long currentMillis = millis();
 
-    if (readReg(0x31, raw, 9))
+    /* ----- Delayed setup phase (replaces delay(3000)) ----- */
+    if (!setupPhaseDone)
     {
-        int32_t x = (int32_t)((raw[2] << 16) | (raw[1] << 8) | raw[0]);
-        int32_t y = (int32_t)((raw[5] << 16) | (raw[4] << 8) | raw[3]);
-        int32_t z = (int32_t)((raw[8] << 16) | (raw[7] << 8) | raw[6]);
+        if (currentMillis - setupStartTime >= SETUP_WAIT_TIME)
+        {
+            Serial.println("---- BMM350 LOW LEVEL TEST ----");
 
-        if (x & 0x800000) x |= 0xFF000000;
-        if (y & 0x800000) y |= 0xFF000000;
-        if (z & 0x800000) z |= 0xFF000000;
+            uint8_t chip;
+            if (readReg(0x00, &chip, 1))
+            {
+                Serial.print("CHIP_ID: 0x");
+                Serial.println(chip, HEX);
+            }
+            else
+            {
+                Serial.println("CHIP_ID read failed");
+                while (1);
+            }
 
-        Serial.print("X: "); Serial.print(x);
-        Serial.print("  Y: "); Serial.print(y);
-        Serial.print("  Z: "); Serial.println(z);
+            Serial.println("Sending soft reset...");
+            writeReg(0x7E, 0xB6);
+
+            // wait 50ms using millis (non-blocking style)
+            unsigned long resetStart = millis();
+            while (millis() - resetStart < 50) {}
+
+            uint8_t status;
+            if (readReg(0x07, &status, 1))
+            {
+                Serial.print("PMU_STATUS_0: 0x");
+                Serial.println(status, HEX);
+            }
+
+            Serial.println("Setting normal mode...");
+            writeReg(0x06, 0x01);
+
+            unsigned long nmStart = millis();
+            while (millis() - nmStart < 50) {}
+
+            if (readReg(0x07, &status, 1))
+            {
+                Serial.print("PMU_STATUS_0 after NM: 0x");
+                Serial.println(status, HEX);
+            }
+
+            Serial.println("Test ready.");
+
+            setupPhaseDone = true;
+            lastReadTime = millis();
+        }
+
+        return; // do not proceed until setup phase is complete
     }
-    else
+
+    /* ----- Periodic magnetic read (replaces delay(500)) ----- */
+    if (currentMillis - lastReadTime >= READ_INTERVAL)
     {
-        Serial.println("Mag read failed");
-    }
+        lastReadTime = currentMillis;
 
-    delay(500);
+        uint8_t raw[9];
+
+        if (readReg(0x31, raw, 9))
+        {
+            int32_t x = (int32_t)((raw[2] << 16) | (raw[1] << 8) | raw[0]);
+            int32_t y = (int32_t)((raw[5] << 16) | (raw[4] << 8) | raw[3]);
+            int32_t z = (int32_t)((raw[8] << 16) | (raw[7] << 8) | raw[6]);
+
+            if (x & 0x800000) x |= 0xFF000000;
+            if (y & 0x800000) y |= 0xFF000000;
+            if (z & 0x800000) z |= 0xFF000000;
+
+            Serial.print("X: "); Serial.print(x);
+            Serial.print("  Y: "); Serial.print(y);
+            Serial.print("  Z: "); Serial.println(z);
+        }
+        else
+        {
+            Serial.println("Mag read failed");
+        }
+    }
 }
