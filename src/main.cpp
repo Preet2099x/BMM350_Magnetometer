@@ -36,30 +36,101 @@ bool writeReg(uint8_t reg, uint8_t value)
 }
 
 /* ---- Timing control ---- */
-unsigned long setupStartTime = 0;
 unsigned long lastReadTime = 0;
-
-const unsigned long SETUP_WAIT_TIME = 3000;
 const unsigned long READ_INTERVAL = 500;
 
-bool setupPhaseDone = false;
+/* ---- Init state machine ---- */
+enum InitState {
+    INIT_WIRE_BEGIN,
+    INIT_WAIT_WIRE,
+    INIT_SOFT_RESET,
+    INIT_WAIT_RESET,
+    INIT_SET_NORMAL,
+    INIT_WAIT_NORMAL,
+    INIT_VERIFY_STATUS,
+    INIT_DONE
+};
+
+InitState initState = INIT_WIRE_BEGIN;
+unsigned long initTimer = 0;
 
 void setup()
 {
     Serial.begin(115200);
-    Wire.begin();
-
-    setupStartTime = millis();
 }
 
 
 void loop()
 {
-    static unsigned long lastReadTime = 0;
-    const unsigned long READ_INTERVAL = 500;
-
     unsigned long currentMillis = millis();
 
+    /* ---- Non-blocking init sequence ---- */
+    if (initState != INIT_DONE)
+    {
+        switch (initState)
+        {
+        case INIT_WIRE_BEGIN:
+            Wire.begin();
+            initTimer = currentMillis;
+            initState = INIT_WAIT_WIRE;
+            break;
+
+        case INIT_WAIT_WIRE:
+            if (currentMillis - initTimer >= 100)
+            {
+                Serial.println("BMM350 Init...");
+                initState = INIT_SOFT_RESET;
+            }
+            break;
+
+        case INIT_SOFT_RESET:
+            writeReg(0x7E, 0xB6);
+            initTimer = currentMillis;
+            initState = INIT_WAIT_RESET;
+            break;
+
+        case INIT_WAIT_RESET:
+            if (currentMillis - initTimer >= 50)
+            {
+                initState = INIT_SET_NORMAL;
+            }
+            break;
+
+        case INIT_SET_NORMAL:
+            writeReg(0x06, 0x01);
+            initTimer = currentMillis;
+            initState = INIT_WAIT_NORMAL;
+            break;
+
+        case INIT_WAIT_NORMAL:
+            if (currentMillis - initTimer >= 10)
+            {
+                initState = INIT_VERIFY_STATUS;
+            }
+            break;
+
+        case INIT_VERIFY_STATUS:
+        {
+            uint8_t status;
+            if (readReg(0x07, &status, 1))
+            {
+                Serial.print("PMU_STATUS_0: 0x");
+                Serial.println(status, HEX);
+            }
+            Serial.println("Mode: NORMAL (continuous)");
+            lastReadTime = currentMillis;
+            initState = INIT_DONE;
+            break;
+        }
+
+        case INIT_DONE:
+            break;
+        }
+
+        return;  // skip sensor reads until init is complete
+    }
+
+    /* ---- Periodic sensor read ---- */
     if (currentMillis - lastReadTime >= READ_INTERVAL)
     {
         lastReadTime = currentMillis;
@@ -84,9 +155,7 @@ void loop()
             float z_uT = z / SENSITIVITY;
 
             // ---- Total magnetic field magnitude ----
-            float B_total = sqrt(x_uT * x_uT +
-                                y_uT * y_uT +
-                                z_uT * z_uT);
+            float B_total = sqrt(x_uT * x_uT + y_uT * y_uT + z_uT * z_uT);
 
             Serial.print("RAW -> ");
             Serial.print("X: "); Serial.print(x);
