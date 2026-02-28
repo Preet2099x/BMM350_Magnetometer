@@ -51,65 +51,14 @@ void setup()
     setupStartTime = millis();
 }
 
+
 void loop()
 {
+    static unsigned long lastReadTime = 0;
+    const unsigned long READ_INTERVAL = 500;
+
     unsigned long currentMillis = millis();
 
-    /* ----- Delayed setup phase (replaces delay(3000)) ----- */
-    if (!setupPhaseDone)
-    {
-        if (currentMillis - setupStartTime >= SETUP_WAIT_TIME)
-        {
-            Serial.println("---- BMM350 LOW LEVEL TEST ----");
-
-            uint8_t chip;
-            if (readReg(0x00, &chip, 1))
-            {
-                Serial.print("CHIP_ID: 0x");
-                Serial.println(chip, HEX);
-            }
-            else
-            {
-                Serial.println("CHIP_ID read failed");
-                while (1);
-            }
-
-            Serial.println("Sending soft reset...");
-            writeReg(0x7E, 0xB6);
-
-            // wait 50ms using millis (non-blocking style)
-            unsigned long resetStart = millis();
-            while (millis() - resetStart < 50) {}
-
-            uint8_t status;
-            if (readReg(0x07, &status, 1))
-            {
-                Serial.print("PMU_STATUS_0: 0x");
-                Serial.println(status, HEX);
-            }
-
-            Serial.println("Setting normal mode...");
-            writeReg(0x06, 0x01);
-
-            unsigned long nmStart = millis();
-            while (millis() - nmStart < 50) {}
-
-            if (readReg(0x07, &status, 1))
-            {
-                Serial.print("PMU_STATUS_0 after NM: 0x");
-                Serial.println(status, HEX);
-            }
-
-            Serial.println("Test ready.");
-
-            setupPhaseDone = true;
-            lastReadTime = millis();
-        }
-
-        return; // do not proceed until setup phase is complete
-    }
-
-    /* ----- Periodic magnetic read (replaces delay(500)) ----- */
     if (currentMillis - lastReadTime >= READ_INTERVAL)
     {
         lastReadTime = currentMillis;
@@ -126,9 +75,23 @@ void loop()
             if (y & 0x800000) y |= 0xFF000000;
             if (z & 0x800000) z |= 0xFF000000;
 
+            // ---- Conversion to microtesla ----
+            const float SENSITIVITY = 300.0f;   // LSB per µT (typical)
+            float x_uT = x / SENSITIVITY;
+            float y_uT = y / SENSITIVITY;
+            float z_uT = z / SENSITIVITY;
+
+            Serial.print("RAW -> ");
             Serial.print("X: "); Serial.print(x);
             Serial.print("  Y: "); Serial.print(y);
             Serial.print("  Z: "); Serial.println(z);
+
+            Serial.print("uT  -> ");
+            Serial.print("X: "); Serial.print(x_uT, 2);
+            Serial.print("  Y: "); Serial.print(y_uT, 2);
+            Serial.print("  Z: "); Serial.println(z_uT, 2);
+
+            Serial.println();
         }
         else
         {
