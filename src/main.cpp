@@ -35,6 +35,15 @@ bool writeReg(uint8_t reg, uint8_t value)
     return (Wire.endTransmission() == 0);
 }
 
+/* ---- Magnetic Reset ---- */
+void magneticReset()
+{
+    Serial.println("Performing Magnetic Reset...");
+    writeReg(0x06, 0x07);   // PMU_CMD_BR
+    delay(20);              // ~14ms required
+    Serial.println("Magnetic Reset Done");
+}
+
 /* ---- Timing control ---- */
 unsigned long lastReadTime = 0;
 const unsigned long READ_INTERVAL = 500;
@@ -58,7 +67,6 @@ void setup()
 {
     Serial.begin(115200);
 }
-
 
 void loop()
 {
@@ -117,7 +125,12 @@ void loop()
                 Serial.print("PMU_STATUS_0: 0x");
                 Serial.println(status, HEX);
             }
+
             Serial.println("Mode: NORMAL (continuous)");
+
+            // ---- Magnetic Reset Added Here ----
+            magneticReset();
+
             lastReadTime = currentMillis;
             initState = INIT_DONE;
             break;
@@ -127,7 +140,7 @@ void loop()
             break;
         }
 
-        return;  // skip sensor reads until init is complete
+        return;
     }
 
     /* ---- Periodic sensor read ---- */
@@ -147,14 +160,12 @@ void loop()
             if (y & 0x800000) y |= 0xFF000000;
             if (z & 0x800000) z |= 0xFF000000;
 
-            // ---- Conversion to microtesla ----
-            const float SENSITIVITY = 300.0f;   // LSB per µT (typical)
+            const float SENSITIVITY = 300.0f;
 
             float x_uT = x / SENSITIVITY;
             float y_uT = y / SENSITIVITY;
             float z_uT = z / SENSITIVITY;
 
-            // ---- Total magnetic field magnitude ----
             float B_total = sqrt(x_uT * x_uT + y_uT * y_uT + z_uT * z_uT);
 
             Serial.print("RAW -> ");
