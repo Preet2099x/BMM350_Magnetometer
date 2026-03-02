@@ -4,7 +4,8 @@
 
 #define BMM350_ADDR 0x14
 
-/* I2C read with 2 dummy bytes */
+/* ---------------- I2C ---------------- */
+
 bool readReg(uint8_t reg, uint8_t *data, uint8_t len)
 {
     Wire.beginTransmission(BMM350_ADDR);
@@ -17,8 +18,8 @@ bool readReg(uint8_t reg, uint8_t *data, uint8_t len)
     if (Wire.requestFrom(BMM350_ADDR, total) != total)
         return false;
 
-    Wire.read(); // dummy
-    Wire.read(); // dummy
+    Wire.read();
+    Wire.read();
 
     for (uint8_t i = 0; i < len; i++)
         data[i] = Wire.read();
@@ -26,7 +27,6 @@ bool readReg(uint8_t reg, uint8_t *data, uint8_t len)
     return true;
 }
 
-/* I2C write */
 bool writeReg(uint8_t reg, uint8_t value)
 {
     Wire.beginTransmission(BMM350_ADDR);
@@ -35,32 +35,76 @@ bool writeReg(uint8_t reg, uint8_t value)
     return (Wire.endTransmission() == 0);
 }
 
-/* ---- Magnetic Reset ---- */
+/* ---------------- Magnetic Reset ---------------- */
+
 void magneticReset()
 {
     Serial.println("Performing Magnetic Reset...");
-    writeReg(0x06, 0x07);   // PMU_CMD_BR
-    delay(20);              // ~14ms required
+    writeReg(0x06, 0x07);
+    delay(20);
     Serial.println("Magnetic Reset Done");
 }
 
-/* ---- Timing control ---- */
-unsigned long lastReadTime = 0;
-const unsigned long READ_INTERVAL = 500;
+/* ---------------- ODR LIST ---------------- */
 
-/* ---- Init state machine ---- */
+struct ODR_Config {
+    uint8_t regValue;
+    uint16_t hz;
+};
+
+ODR_Config odrList[] = {
+    {0x07, 10},
+    {0x06, 25},
+    {0x05, 50},
+    {0x04, 100},
+    {0x03, 200}
+};
+
+const int NUM_ODR = sizeof(odrList) / sizeof(odrList[0]);
+int currentODRIndex = 0;
+
+/* ---------------- TEST CONTROL ---------------- */
+
+const unsigned long TEST_DURATION = 30000;
+unsigned long testStartTime = 0;
+bool testRunning = false;
+bool settling = false;
+unsigned long settleStart = 0;
+
+/* ---------------- STATS ---------------- */
+
+float sumHeading = 0;
+float minHeading = 9999;
+float maxHeading = -9999;
+uint32_t sampleCount = 0;
+
+float lastHeading = 0;
+bool firstValidSample = true;
+
+int discardCount = 20;          // discard first N samples
+const float MAX_JUMP = 5.0;     // reject >5 degree sudden jumps
+
+void resetStats()
+{
+    sumHeading = 0;
+    minHeading = 9999;
+    maxHeading = -9999;
+    sampleCount = 0;
+    discardCount = 20;
+    firstValidSample = true;
+}
+
+/* ---------------- INIT ---------------- */
+
 enum InitState {
-    INIT_WIRE_BEGIN,
-    INIT_WAIT_WIRE,
-    INIT_SOFT_RESET,
-    INIT_WAIT_RESET,
-    INIT_SET_NORMAL,
-    INIT_WAIT_NORMAL,
-    INIT_VERIFY_STATUS,
+    INIT_WIRE,
+    INIT_RESET,
+    INIT_WAIT,
+    INIT_NORMAL,
     INIT_DONE
 };
 
-InitState initState = INIT_WIRE_BEGIN;
+InitState initState = INIT_WIRE;
 unsigned long initTimer = 0;
 
 void setup()
@@ -70,123 +114,141 @@ void setup()
 
 void loop()
 {
-    unsigned long currentMillis = millis();
+    unsigned long now = millis();
 
-    /* ---- Non-blocking init sequence ---- */
+    /* -------- INIT -------- */
     if (initState != INIT_DONE)
     {
         switch (initState)
         {
-        case INIT_WIRE_BEGIN:
+        case INIT_WIRE:
             Wire.begin();
-            initTimer = currentMillis;
-            initState = INIT_WAIT_WIRE;
+            initTimer = now;
+            initState = INIT_RESET;
             break;
 
-        case INIT_WAIT_WIRE:
-            if (currentMillis - initTimer >= 100)
-            {
-                Serial.println("BMM350 Init...");
-                initState = INIT_SOFT_RESET;
-            }
-            break;
-
-        case INIT_SOFT_RESET:
+        case INIT_RESET:
             writeReg(0x7E, 0xB6);
-            initTimer = currentMillis;
-            initState = INIT_WAIT_RESET;
+            initTimer = now;
+            initState = INIT_WAIT;
             break;
 
-        case INIT_WAIT_RESET:
-            if (currentMillis - initTimer >= 50)
-            {
-                initState = INIT_SET_NORMAL;
-            }
+        case INIT_WAIT:
+            if (now - initTimer > 50)
+                initState = INIT_NORMAL;
             break;
 
-        case INIT_SET_NORMAL:
+        case INIT_NORMAL:
             writeReg(0x06, 0x01);
-            initTimer = currentMillis;
-            initState = INIT_WAIT_NORMAL;
-            break;
-
-        case INIT_WAIT_NORMAL:
-            if (currentMillis - initTimer >= 10)
-            {
-                initState = INIT_VERIFY_STATUS;
-            }
-            break;
-
-        case INIT_VERIFY_STATUS:
-        {
-            uint8_t status;
-            if (readReg(0x07, &status, 1))
-            {
-                Serial.print("PMU_STATUS_0: 0x");
-                Serial.println(status, HEX);
-            }
-
-            Serial.println("Mode: NORMAL (continuous)");
-
-            // ---- Magnetic Reset Added Here ----
-            magneticReset();
-
-            lastReadTime = currentMillis;
             initState = INIT_DONE;
+            Serial.println("BMM350 Ready");
+            Serial.println("ODR | Mean | Min | Max | ±Var | P2P");
             break;
-        }
 
         case INIT_DONE:
             break;
         }
-
         return;
     }
 
-    /* ---- Periodic sensor read ---- */
-    if (currentMillis - lastReadTime >= READ_INTERVAL)
+    /* -------- START NEW ODR -------- */
+    if (!testRunning && !settling)
     {
-        lastReadTime = currentMillis;
+        if (currentODRIndex >= NUM_ODR)
+        {
+            Serial.println("All ODR tests completed.");
+            while (1);
+        }
 
+        writeReg(0x04, odrList[currentODRIndex].regValue);
+        delay(10);
+
+        magneticReset();
+
+        settling = true;
+        settleStart = now;
+
+        Serial.print("Testing ");
+        Serial.print(odrList[currentODRIndex].hz);
+        Serial.println(" Hz...");
+        return;
+    }
+
+    /* -------- SETTLE PERIOD (500ms) -------- */
+    if (settling)
+    {
+        if (now - settleStart >= 500)
+        {
+            settling = false;
+            testRunning = true;
+            testStartTime = now;
+            resetStats();
+        }
+        return;
+    }
+
+    /* -------- SENSOR READ -------- */
+    if (testRunning)
+    {
         uint8_t raw[9];
 
         if (readReg(0x31, raw, 9))
         {
-            int32_t x = (int32_t)((raw[2] << 16) | (raw[1] << 8) | raw[0]);
-            int32_t y = (int32_t)((raw[5] << 16) | (raw[4] << 8) | raw[3]);
-            int32_t z = (int32_t)((raw[8] << 16) | (raw[7] << 8) | raw[6]);
+            int32_t x = (raw[2] << 16) | (raw[1] << 8) | raw[0];
+            int32_t y = (raw[5] << 16) | (raw[4] << 8) | raw[3];
 
             if (x & 0x800000) x |= 0xFF000000;
             if (y & 0x800000) y |= 0xFF000000;
-            if (z & 0x800000) z |= 0xFF000000;
 
-            const float SENSITIVITY = 300.0f;
+            const float SENS = 300.0f;
+            float x_uT = x / SENS;
+            float y_uT = y / SENS;
 
-            float x_uT = x / SENSITIVITY;
-            float y_uT = y / SENSITIVITY;
-            float z_uT = z / SENSITIVITY;
+            float heading = atan2(y_uT, x_uT) * 180.0 / PI;
+            if (heading < 0) heading += 360.0;
 
-            float B_total = sqrt(x_uT * x_uT + y_uT * y_uT + z_uT * z_uT);
+            /* ---- Discard warmup samples ---- */
+            if (discardCount > 0)
+            {
+                discardCount--;
+                return;
+            }
 
-            Serial.print("RAW -> ");
-            Serial.print("X: "); Serial.print(x);
-            Serial.print("  Y: "); Serial.print(y);
-            Serial.print("  Z: "); Serial.println(z);
+            /* ---- Outlier rejection ---- */
+            if (!firstValidSample)
+            {
+                float delta = fabs(heading - lastHeading);
+                if (delta > MAX_JUMP)
+                    return;
+            }
 
-            Serial.print("uT  -> ");
-            Serial.print("X: "); Serial.print(x_uT, 2);
-            Serial.print("  Y: "); Serial.print(y_uT, 2);
-            Serial.print("  Z: "); Serial.println(z_uT, 2);
+            firstValidSample = false;
+            lastHeading = heading;
 
-            Serial.print("  |B|: ");
-            Serial.print(B_total, 2);
-            Serial.println(" uT");
+            sumHeading += heading;
+            sampleCount++;
 
-            Serial.println();
+            if (heading < minHeading) minHeading = heading;
+            if (heading > maxHeading) maxHeading = heading;
         }
-        else
+
+        /* -------- END TEST -------- */
+        if (now - testStartTime >= TEST_DURATION)
         {
-            Serial.println("Mag read failed");
+            float mean = sumHeading / sampleCount;
+            float p2p = maxHeading - minHeading;
+            float variation = p2p / 2.0;
+
+            Serial.print(odrList[currentODRIndex].hz); Serial.print(" | ");
+            Serial.print(mean, 3); Serial.print(" | ");
+            Serial.print(minHeading, 3); Serial.print(" | ");
+            Serial.print(maxHeading, 3); Serial.print(" | ");
+            Serial.print("±"); Serial.print(variation, 3); Serial.print(" | ");
+            Serial.println(p2p, 3);
+
+            testRunning = false;
+            currentODRIndex++;
+            delay(2000);
         }
     }
 }
