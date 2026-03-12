@@ -35,13 +35,57 @@ bool writeReg(uint8_t reg, uint8_t value)
     return (Wire.endTransmission() == 0);
 }
 
-/* ---- Magnetic Reset ---- */
+/* ---- Enhanced Magnetic Reset ---- */
 void magneticReset()
 {
-    Serial.println("Performing Magnetic Reset...");
-    writeReg(0x06, 0x07);
-    delay(20);
-    Serial.println("Magnetic Reset Done");
+    Serial.println("Performing Enhanced Magnetic Reset...");
+    Serial.println("This will perform multiple FGR cycles to remove residual magnetization");
+    
+    // Perform 5 magnetic reset cycles
+    for (int i = 0; i < 5; i++)
+    {
+        Serial.print("  FGR Cycle ");
+        Serial.print(i + 1);
+        Serial.println("/5");
+        
+        writeReg(0x06, 0x07);  // Trigger FGR
+        delay(50);             // Wait for FGR to complete
+        
+        writeReg(0x06, 0x01);  // Return to normal mode
+        delay(50);
+    }
+    
+    Serial.println("Enhanced Magnetic Reset Complete!");
+    Serial.println("Note: If readings are still incorrect, you need to RECALIBRATE.");
+    Serial.println("Type 'R' in Serial Monitor to trigger recalibration mode.");
+}
+
+/* ---- Recalibration mode ---- */
+void enterCalibrationMode()
+{
+    Serial.println("\n========================================");
+    Serial.println("ENTERING CALIBRATION MODE");
+    Serial.println("========================================");
+    Serial.println("The device will now reset to perform calibration.");
+    Serial.println("After reset, upload the calibration.cpp program,");
+    Serial.println("then follow the calibration instructions.");
+    Serial.println("========================================\n");
+    delay(2000);
+    
+    // Perform thorough magnetic reset before calibration
+    Serial.println("Performing thorough demagnetization...");
+    for (int i = 0; i < 10; i++)
+    {
+        writeReg(0x06, 0x07);
+        delay(100);
+        writeReg(0x06, 0x01);
+        delay(100);
+        Serial.print(".");
+    }
+    Serial.println("\nDemagnetization complete!");
+    Serial.println("\nNow UPLOAD calibration.cpp and follow instructions.");
+    
+    while(1) { delay(1000); }  // Halt execution
 }
 
 /* ---- Timing control ---- */
@@ -49,13 +93,13 @@ unsigned long lastReadTime = 0;
 const unsigned long READ_INTERVAL = 10;  // 100 Hz
 
 // Magnetometer calibration (from calibration.cpp)
-const float HARD_IRON_X = -16.02f;
-const float HARD_IRON_Y = 8.85f;
-const float HARD_IRON_Z = 33.41f;
+const float HARD_IRON_X = 208.07f;
+const float HARD_IRON_Y = 371.72f;
+const float HARD_IRON_Z = 33.33f;
 
-const float SOFT_IRON_X = 0.809f;
-const float SOFT_IRON_Y = 1.079f;
-const float SOFT_IRON_Z = 1.195f;
+const float SOFT_IRON_X = 0.827f;
+const float SOFT_IRON_Y = 1.044f;
+const float SOFT_IRON_Z = 1.201f;
 
 // EMA smoothing
 const float EMA_ALPHA = 0.1f;
@@ -86,19 +130,57 @@ enum InitState {
     INIT_SET_NORMAL,
     INIT_WAIT_NORMAL,
     INIT_VERIFY_STATUS,
+    INIT_COUNTDOWN,
     INIT_DONE
 };
 
 InitState initState = INIT_WIRE_BEGIN;
 unsigned long initTimer = 0;
+int countdownSeconds = 5;
 
 void setup()
 {
     Serial.begin(115200);
+    delay(1000);  // Wait for Serial connection
+    Serial.println("\n\n========================================");
+    Serial.println("BMM350 Magnetometer Initialization");
+    Serial.println("========================================");
+    Serial.println("\nCommands:");
+    Serial.println("  R - Recalibrate (if readings are wrong)");
+    Serial.println("  M - Magnetic reset (demagnetize sensor)");
+    Serial.println("  H - Help");
+    Serial.println("========================================\n");
 }
 
 void loop()
 {
+    // Check for serial commands
+    if (Serial.available() > 0)
+    {
+        char cmd = Serial.read();
+        
+        if (cmd == 'R' || cmd == 'r')
+        {
+            Serial.println("\nRecalibration command received!");
+            enterCalibrationMode();
+        }
+        else if (cmd == 'M' || cmd == 'm')
+        {
+            Serial.println("\nManual magnetic reset triggered!");
+            magneticReset();
+        }
+        else if (cmd == 'H' || cmd == 'h')
+        {
+            Serial.println("\n========================================");
+            Serial.println("AVAILABLE COMMANDS:");
+            Serial.println("========================================");
+            Serial.println("R - Enter recalibration mode");
+            Serial.println("M - Perform magnetic reset (demagnetize)");
+            Serial.println("H - Show this help");
+            Serial.println("========================================\n");
+        }
+    }
+    
     unsigned long currentMillis = millis();
 
     if (initState != INIT_DONE)
@@ -143,9 +225,32 @@ void loop()
             break;
 
         case INIT_VERIFY_STATUS:
+            Serial.println("\n========================================");
+            Serial.println("Performing Magnetic Reset...");
+            Serial.println("========================================");
             magneticReset();
-            lastReadTime = currentMillis;
-            initState = INIT_DONE;
+            Serial.println("Magnetic Reset Complete!");
+            Serial.println("\nStarting in:");
+            countdownSeconds = 5;
+            initTimer = currentMillis;
+            initState = INIT_COUNTDOWN;
+            break;
+
+        case INIT_COUNTDOWN:
+            if (currentMillis - initTimer >= 1000)
+            {
+                Serial.print(countdownSeconds);
+                Serial.println("...");
+                countdownSeconds--;
+                initTimer = currentMillis;
+                
+                if (countdownSeconds < 0)
+                {
+                    Serial.println("\n*** READY ***\n");
+                    lastReadTime = currentMillis;
+                    initState = INIT_DONE;
+                }
+            }
             break;
 
         default:
