@@ -48,16 +48,6 @@ void magneticReset()
 unsigned long lastReadTime = 0;
 const unsigned long READ_INTERVAL = 10;  // 100 Hz
 
-// Hard iron offsets (uT) — disabled
-const float HARD_IRON_X = -5.21f;
-const float HARD_IRON_Y =  19.97f;
-const float HARD_IRON_Z =  37.03f;
-
-// Soft iron scale factors — disabled
-const float SOFT_IRON_X = 0.882f;
-const float SOFT_IRON_Y = 1.388f;
-const float SOFT_IRON_Z = 0.873f;
-
 // EMA smoothing
 const float EMA_ALPHA = 0.1f;
 float ema_x = 0.0f, ema_y = 0.0f, ema_z = 0.0f;
