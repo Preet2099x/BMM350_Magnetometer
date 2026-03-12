@@ -106,6 +106,19 @@ const float EMA_ALPHA = 0.1f;
 float ema_x = 0.0f, ema_y = 0.0f, ema_z = 0.0f;
 bool  ema_seeded = false;
 
+// Return cardinal direction (N, NE, E, SE, S, SW, W, NW)
+// Mirrored mapping so that 90 -> W, 180 -> S, 270 -> E as requested
+const char* getCardinalDirection(float degrees_from_north)
+{
+    // Mirror horizontally to swap East/West
+    float d = fmodf(360.0f - degrees_from_north, 360.0f);
+    if (d < 0.0f) d += 360.0f;
+
+    static const char* dirs[8] = {"North", "North-East", "East", "South-East", "South", "South-West", "West", "North-West"};
+    int idx = (int)((d + 22.5f) / 45.0f) % 8;
+    return dirs[idx];
+}
+
 // Declination
 const float DECLINATION_DEG = -0.2167f;
 const float HEADING_OFFSET = -315.9f;  // Calibrated so North = 0°
@@ -336,25 +349,12 @@ void loop()
 
             Serial.println("------------------------------------------------");
 
-            Serial.print("RAW (counts) -> X: "); Serial.print(x);
-            Serial.print("  Y: "); Serial.print(y);
-            Serial.print("  Z: "); Serial.println(z);
 
-            Serial.print("Field (uT) -> X: "); Serial.print(x_uT,2); Serial.print(" uT");
-            Serial.print("  Y: "); Serial.print(y_uT,2); Serial.print(" uT");
-            Serial.print("  Z: "); Serial.print(z_uT,2); Serial.println(" uT");
-
-            Serial.print("Filtered (uT) -> X: "); Serial.print(ema_x,2); Serial.print(" uT");
-            Serial.print("  Y: "); Serial.print(ema_y,2); Serial.print(" uT");
-            Serial.print("  Z: "); Serial.print(ema_z,2); Serial.println(" uT");
-
-            Serial.print("|B| Raw: "); Serial.print(B_raw,2); Serial.print(" uT");
-            Serial.print("  |B| Corrected: "); Serial.print(B_si,2); Serial.print(" uT");
-            Serial.print("  |B| Filtered: "); Serial.print(B_ema,2); Serial.println(" uT");
-
-            Serial.print("Heading (Magnetic): "); Serial.print(heading_mag,1); Serial.println(" deg");
-            Serial.print("Heading (True): "); Serial.print(heading_true,1); Serial.println(" deg");
             Serial.print("Degrees from North: "); Serial.print(degrees_from_north,1); Serial.println(" deg");
+
+            // Compute and print cardinal direction (mirrored so 90->W, 180->S, 270->E)
+            const char* dir = getCardinalDirection(degrees_from_north);
+            Serial.print("Direction: "); Serial.println(dir);
 
             Serial.print("Disturbance: ");
             if (warmup_count < WARMUP_SAMPLES)
