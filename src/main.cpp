@@ -48,6 +48,15 @@ void magneticReset()
 unsigned long lastReadTime = 0;
 const unsigned long READ_INTERVAL = 10;  // 100 Hz
 
+// Magnetometer calibration (from calibration.cpp)
+const float HARD_IRON_X = -16.02f;
+const float HARD_IRON_Y = 8.85f;
+const float HARD_IRON_Z = 33.41f;
+
+const float SOFT_IRON_X = 0.809f;
+const float SOFT_IRON_Y = 1.079f;
+const float SOFT_IRON_Z = 1.195f;
+
 // EMA smoothing
 const float EMA_ALPHA = 0.1f;
 float ema_x = 0.0f, ema_y = 0.0f, ema_z = 0.0f;
@@ -55,6 +64,7 @@ bool  ema_seeded = false;
 
 // Declination
 const float DECLINATION_DEG = -0.2167f;
+const float HEADING_OFFSET = -315.9f;  // Calibrated so North = 0°
 
 // Disturbance detection
 const float BASELINE_ALPHA        = 0.005f;
@@ -62,6 +72,10 @@ const float DISTURBANCE_THRESHOLD = 3.0f;    // uT
 float       baseline_B            = -1.0f;
 const int   WARMUP_SAMPLES        = 200;
 int         warmup_count          = 0;
+
+// Sustained disturbance detection (10 seconds at 100 Hz = 1000 samples)
+const int   SUSTAINED_THRESHOLD   = 1000;
+int         disturbance_counter   = 0;
 
 /* ---- Init state machine ---- */
 enum InitState {
@@ -162,9 +176,10 @@ void loop()
             float y_uT = y / SENSITIVITY;
             float z_uT = z / SENSITIVITY;
 
-            float x_si = x_uT;
-            float y_si = y_uT;
-            float z_si = z_uT;
+            // Apply calibration corrections
+            float x_si = (x_uT - HARD_IRON_X) * SOFT_IRON_X;
+            float y_si = (y_uT - HARD_IRON_Y) * SOFT_IRON_Y;
+            float z_si = (z_uT - HARD_IRON_Z) * SOFT_IRON_Z;
 
             if (!ema_seeded)
             {
@@ -187,7 +202,7 @@ void loop()
             float heading_mag = atan2f(ema_y, ema_x) * 180.0f / M_PI;
             if (heading_mag < 0.0f) heading_mag += 360.0f;
 
-            float heading_true = heading_mag + DECLINATION_DEG;
+            float heading_true = heading_mag + DECLINATION_DEG + HEADING_OFFSET;
             if (heading_true < 0.0f) heading_true += 360.0f;
             if (heading_true >= 360.0f) heading_true -= 360.0f;
 
@@ -205,6 +220,14 @@ void loop()
 
             bool disturbed = (warmup_count >= WARMUP_SAMPLES) &&
                              (fabsf(B_ema - baseline_B) > DISTURBANCE_THRESHOLD);
+
+            // Track sustained disturbances
+            if (disturbed)
+                disturbance_counter++;
+            else
+                disturbance_counter = 0;
+
+            bool sustained_anomaly = (disturbance_counter >= SUSTAINED_THRESHOLD);
 
             Serial.println("------------------------------------------------");
 
@@ -231,7 +254,7 @@ void loop()
             Serial.print("Disturbance: ");
             if (warmup_count < WARMUP_SAMPLES)
                 Serial.println("Warming up...");
-            else if (disturbed)
+            else if (sustained_anomaly)
                 Serial.println("YES (Magnetic anomaly)");
             else
                 Serial.println("No");
