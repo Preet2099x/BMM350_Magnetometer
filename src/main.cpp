@@ -62,9 +62,20 @@ const float EMA_ALPHA = 0.1f;
 float ema_x = 0.0f, ema_y = 0.0f, ema_z = 0.0f;
 bool  ema_seeded = false;
 
+const char* getCardinalDirection(float degrees_from_north)
+{
+    static const char* dirs[8] = {
+        "North", "North-East", "East", "South-East",
+        "South", "South-West", "West", "North-West"
+    };
+
+    int idx = (int)((degrees_from_north + 22.5f) / 45.0f) % 8;
+    return dirs[idx];
+}
+
 // Declination
 const float DECLINATION_DEG = -0.2167f;
-const float HEADING_OFFSET = -315.9f;  // Calibrated so North = 0°
+const float HEADING_OFFSET = -157.9f;  // Calibrated so North = 0°
 
 // Disturbance detection
 const float BASELINE_ALPHA        = 0.005f;
@@ -199,7 +210,8 @@ void loop()
             float B_si  = sqrt(x_si*x_si + y_si*y_si + z_si*z_si);
             float B_ema = sqrt(ema_x*ema_x + ema_y*ema_y + ema_z*ema_z);
 
-            float heading_mag = atan2f(ema_y, ema_x) * 180.0f / M_PI;
+            // Compass convention: 0°=North, 90°=East, 180°=South, 270°=West
+            float heading_mag = atan2f(ema_x, ema_y) * 180.0f / M_PI;
             if (heading_mag < 0.0f) heading_mag += 360.0f;
 
             float heading_true = heading_mag + DECLINATION_DEG + HEADING_OFFSET;
@@ -250,6 +262,7 @@ void loop()
             Serial.print("Heading (Magnetic): "); Serial.print(heading_mag,1); Serial.println(" deg");
             Serial.print("Heading (True): "); Serial.print(heading_true,1); Serial.println(" deg");
             Serial.print("Degrees from North: "); Serial.print(degrees_from_north,1); Serial.println(" deg");
+            Serial.print("Direction: "); Serial.println(getCardinalDirection(degrees_from_north));
 
             Serial.print("Disturbance: ");
             if (warmup_count < WARMUP_SAMPLES)
